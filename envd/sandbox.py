@@ -125,7 +125,7 @@ class Sandboxes:
                 raise ComposeError(f"Odoo Enterprise addons are missing from {runtime.ENTERPRISE_DIR}.")
             (directory / "odoo.conf").write_text(
                 "[options]\naddons_path = /mnt/enterprise,/mnt/extra-addons\n"
-                "data_dir = /var/lib/odoo\n",
+                "data_dir = /var/lib/odoo\nhttp_interface = 0.0.0.0\n",
             )
         _write_json(directory / "compose.json", configuration(
             settings["port"], settings["postgres_password"],

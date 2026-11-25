@@ -77,6 +77,7 @@ class SandboxTests(unittest.TestCase):
     def test_enterprise_and_pgvector_defaults(self):
         self.manager.create("trial")
         config = json.loads((self.root / "trial/compose.json").read_text())
+        self.assertIn("http_interface = 0.0.0.0", (self.root / "trial/odoo.conf").read_text())
         postgres = config["services"]["postgres"]
         self.assertEqual(postgres["image"], "pgvector/pgvector:pg18")
         self.assertEqual(postgres["volumes"], ["postgres:/var/lib/postgresql"])
