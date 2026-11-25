@@ -14,6 +14,12 @@ class SandboxTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         self.manager = Sandboxes(self.root)
+        enterprise = self.root / ".enterprise"
+        (enterprise / "web_enterprise").mkdir(parents=True)
+        (enterprise / "web_enterprise" / "__manifest__.py").touch()
+        enterprise_dir = patch("envd.compose.ENTERPRISE_DIR", enterprise)
+        enterprise_dir.start()
+        self.addCleanup(enterprise_dir.stop)
         ensure_proxy = patch("envd.proxy.ensure")
         ensure_proxy.start()
         self.addCleanup(ensure_proxy.stop)
@@ -71,6 +77,26 @@ class SandboxTests(unittest.TestCase):
             with self.subTest(label=label), self.assertRaises(SandboxError):
                 self.manager.create("trial", subdomain=label)
         self.assertEqual(self.manager.names(), [])
+
+    def test_enterprise_and_pgvector_defaults(self):
+        self.manager.create("trial")
+        config = json.loads((self.root / "trial/compose.json").read_text())
+        postgres = config["services"]["postgres"]
+        self.assertEqual(postgres["image"], "pgvector/pgvector:pg18")
+        self.assertEqual(postgres["volumes"], ["postgres:/var/lib/postgresql"])
+        self.assertIn("/mnt/enterprise:ro", " ".join(config["services"]["odoo"]["volumes"]))
+        calls = [call.args for call in self.compose.return_value.run.call_args_list]
+        vector = next(i for i, call in enumerate(calls) if "CREATE EXTENSION IF NOT EXISTS vector" in call)
+        install = next(i for i, call in enumerate(calls) if "web_enterprise" in call)
+        self.assertLess(vector, install)
+
+    def test_community_sandbox_skips_enterprise_mount_and_install(self):
+        self.manager.create("trial", enterprise=False)
+        config = json.loads((self.root / "trial/compose.json").read_text())
+        self.assertEqual(config["services"]["odoo"]["volumes"], ["odoo:/var/lib/odoo"])
+        self.assertFalse(any(
+            "web_enterprise" in call.args for call in self.compose.return_value.run.call_args_list
+        ))
 
     def test_stop_and_resume_skip_database_initialization(self):
         self.manager.create("trial")

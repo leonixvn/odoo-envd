@@ -4,7 +4,8 @@ import subprocess
 from pathlib import Path
 
 ODOO_IMAGE = "odoo:20.0-20261112"
-POSTGRES_IMAGE = "postgres:16"
+POSTGRES_IMAGE = "pgvector/pgvector:pg18"
+ENTERPRISE_DIR = Path("/opt/enterprise")
 DATABASE = "odoo"
 
 ODOO_PROBE = (
@@ -20,11 +21,19 @@ class ComposeError(RuntimeError):
 
 def configuration(
     port: int, postgres_password: str, odoo_db_password: str, project: str, hostname: str,
-    ingress_network: str,
+    ingress_network: str, *, enterprise: bool = True,
 ) -> dict:
     database_host = f"{project}-postgres"
     router = f"traefik.http.routers.{project}"
     redirect = f"{project}-redirect"
+    enterprise_settings = {}
+    enterprise_volumes = []
+    if enterprise:
+        enterprise_settings["ODOO_RC"] = "/etc/odoo/envd.conf"
+        enterprise_volumes = [
+            f"{ENTERPRISE_DIR}:/mnt/enterprise:ro",
+            "./odoo.conf:/etc/odoo/envd.conf:ro",
+        ]
     return {
         "services": {
             "postgres": {
@@ -33,7 +42,7 @@ def configuration(
                     "POSTGRES_USER": "postgres",
                     "POSTGRES_PASSWORD": postgres_password,
                 },
-                "volumes": ["postgres:/var/lib/postgresql/data"],
+                "volumes": ["postgres:/var/lib/postgresql"],
                 "networks": {"database": {"aliases": [database_host]}},
                 "healthcheck": {
                     "test": ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"],
@@ -50,6 +59,7 @@ def configuration(
                     "PGPORT": "5432",
                     "PGUSER": "odoo",
                     "PGPASSWORD": odoo_db_password,
+                    **enterprise_settings,
                 },
                 "command": [
                     "odoo", "-d", DATABASE, "--db-filter=^odoo$$",
@@ -57,7 +67,7 @@ def configuration(
                 ],
                 "depends_on": {"postgres": {"condition": "service_healthy"}},
                 "ports": [f"127.0.0.1:{port}:8069"],
-                "volumes": ["odoo:/var/lib/odoo"],
+                "volumes": ["odoo:/var/lib/odoo", *enterprise_volumes],
                 "networks": ["database", "ingress"],
                 "labels": {
                     "traefik.enable": "true",
