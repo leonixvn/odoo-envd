@@ -29,6 +29,7 @@ def main(argv: list[str] | None = None) -> int:
         subparser.add_argument("name")
         if command == "create":
             subparser.add_argument("--port", type=int, default=0, help="loopback port (default: auto)")
+            subparser.add_argument("--subdomain", help="custom hostname label (default: random)")
         elif command == "delete":
             subparser.add_argument("--yes", required=True, action="store_true", help="confirm data deletion")
         elif command == "logs":
@@ -40,7 +41,7 @@ def main(argv: list[str] | None = None) -> int:
             case "list":
                 result = manager.names()
             case "create":
-                result = manager.create(args.name, args.port)
+                result = manager.create(args.name, args.port, subdomain=args.subdomain)
             case "logs":
                 print(manager.logs(args.name, args.lines), end="")
                 return 0

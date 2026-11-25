@@ -51,7 +51,33 @@ class Sandboxes:
             if not entry.name.startswith(".") and (entry / "sandbox.json").is_file()
         )
 
-    def create(self, name: str, port: int = 0) -> dict:
+    @contextmanager
+    def _hostname_lock(self):
+        with (self.root / ".locks" / ".hostnames").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            yield
+
+    def _hostname(self, subdomain: str | None) -> str:
+        domain = proxy.domain()
+        if subdomain is not None and not re.fullmatch(
+            r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", subdomain,
+        ):
+            raise SandboxError(
+                "Use a single subdomain label of 1–63 lowercase letters, digits, or dashes, "
+                "starting and ending with a letter or digit."
+            )
+        occupied = {self._settings(self.root / name).get("hostname") for name in self.names()}
+        if subdomain is not None:
+            hostname = f"{subdomain}.{domain}"
+            if hostname in occupied:
+                raise SandboxError(f"Hostname {hostname!r} is already assigned to a sandbox.")
+            return hostname
+        while True:
+            hostname = f"{secrets.token_hex(8)}.{domain}"
+            if hostname not in occupied:
+                return hostname
+
+    def create(self, name: str, port: int = 0, *, subdomain: str | None = None) -> dict:
         if not 0 <= port <= 65535:
             raise SandboxError("Port must be between 0 and 65535 (0 lets Docker choose).")
         with self._locked(name) as directory:
@@ -63,15 +89,16 @@ class Sandboxes:
                 "odoo_db_password": secrets.token_hex(24),
                 "postgres_password": secrets.token_hex(24),
                 "port": port,
-                "hostname": f"{secrets.token_hex(8)}.{proxy.domain()}",
             }
-            proxy.ensure(self.root)
-            # Save the sandbox identity and credentials before running Docker.
-            with tempfile.TemporaryDirectory(prefix=".create-", dir=self.root) as stage:
-                pending = Path(stage) / "sandbox"
-                pending.mkdir(mode=0o700)
-                _write_json(pending / "sandbox.json", settings)
-                pending.rename(directory)
+            with self._hostname_lock():
+                settings["hostname"] = self._hostname(subdomain)
+                proxy.ensure(self.root)
+                # Save the identity and credentials before starting the sandbox.
+                with tempfile.TemporaryDirectory(prefix=".create-", dir=self.root) as stage:
+                    pending = Path(stage) / "sandbox"
+                    pending.mkdir(mode=0o700)
+                    _write_json(pending / "sandbox.json", settings)
+                    pending.rename(directory)
             try:
                 return self._start(directory, settings)
             except ComposeError as exc:
@@ -85,8 +112,9 @@ class Sandboxes:
 
     def _start(self, directory: Path, settings: dict) -> dict:
         if "hostname" not in settings:
-            settings["hostname"] = f"{secrets.token_hex(8)}.{proxy.domain()}"
-            _write_json(directory / "sandbox.json", settings)
+            with self._hostname_lock():
+                settings["hostname"] = self._hostname(None)
+                _write_json(directory / "sandbox.json", settings)
         _write_json(directory / "compose.json", configuration(
             settings["port"], settings["postgres_password"],
             settings["odoo_db_password"], settings["project"], settings["hostname"],
@@ -132,7 +160,9 @@ class Sandboxes:
             if (directory / "compose.json").exists():
                 Compose(directory, settings["project"]).run("down", "--volumes", "--remove-orphans")
             # Remove the entire record atomically from the inventory.
-            with tempfile.TemporaryDirectory(prefix=".deleted-", dir=self.root) as stage:
+            with self._hostname_lock(), tempfile.TemporaryDirectory(
+                prefix=".deleted-", dir=self.root,
+            ) as stage:
                 directory.rename(Path(stage) / "sandbox")
 
     def status(self, name: str) -> dict:
@@ -187,6 +217,7 @@ class Sandboxes:
             "project": settings["project"],
             "initialized": (directory / "initialized").exists(),
             "hostname": settings.get("hostname"),
+            "subdomain": settings["hostname"].split(".", 1)[0] if settings.get("hostname") else None,
             "url": f'https://{settings["hostname"]}/web/login' if settings.get("hostname") else url,
             "local_url": url,
             "services": services,
