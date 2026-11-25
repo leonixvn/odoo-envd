@@ -51,6 +51,20 @@ class SandboxTests(unittest.TestCase):
         self.assertEqual(set(config["volumes"]), {"postgres", "odoo"})
         self.assertEqual((self.root / "first/sandbox.json").stat().st_mode & 0o777, 0o600)
 
+    def test_custom_subdomain_is_persistent_and_unique(self):
+        first = self.manager.create("first", subdomain="sales-demo")
+        self.assertEqual(first["subdomain"], "sales-demo")
+        self.assertTrue(first["hostname"].startswith("sales-demo."))
+        with self.assertRaisesRegex(SandboxError, "already assigned"):
+            self.manager.create("second", subdomain="sales-demo")
+        self.assertEqual(self.manager.start("first")["hostname"], first["hostname"])
+
+    def test_rejects_invalid_subdomain_labels(self):
+        for label in ("", "foo.example.com", "-demo", "Demo", "a" * 64):
+            with self.subTest(label=label), self.assertRaises(SandboxError):
+                self.manager.create("trial", subdomain=label)
+        self.assertEqual(self.manager.names(), [])
+
     def test_stop_and_resume_skip_database_initialization(self):
         self.manager.create("trial")
         run = self.compose.return_value.run

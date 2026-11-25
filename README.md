@@ -11,16 +11,22 @@ on the Docker host as a user with Docker access. From this checkout:
 
 ```sh
 python3 -m envd create trial-a --port 8069
-python3 -m envd create trial-b
+python3 -m envd create trial-b --subdomain sales-demo
 python3 -m envd list
 python3 -m envd status trial-b
 python3 -m envd credentials trial-b
 ```
 
-Each sandbox gets a random, persistent hostname such as
+A sandbox gets a random, persistent hostname by default, such as
 `https://3d908af39dbd586c.greeni.leonix.cc/web/login`. The CLI reports it as
 `url` and reports the loopback fallback as `local_url`. An explicit
 `--port` keeps the loopback URL fixed. When omitted, Docker selects a port.
+
+Use `--subdomain sales-demo` at creation to choose the label under the base
+domain. Labels use lowercase letters, digits, and interior dashes. An assigned
+hostname is reserved in the engine inventory, including while stopped. The
+planned API will expose the same optional `subdomain` creation field and return
+the assigned `subdomain` and `hostname`.
 
 ### Host routing
 
