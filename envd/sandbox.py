@@ -8,7 +8,7 @@ import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 
-from envd import proxy
+from envd import compose as runtime, proxy
 from envd.compose import DATABASE, Compose, ComposeError, configuration
 
 
@@ -77,7 +77,10 @@ class Sandboxes:
             if hostname not in occupied:
                 return hostname
 
-    def create(self, name: str, port: int = 0, *, subdomain: str | None = None) -> dict:
+    def create(
+        self, name: str, port: int = 0, *, subdomain: str | None = None,
+        enterprise: bool = True,
+    ) -> dict:
         if not 0 <= port <= 65535:
             raise SandboxError("Port must be between 0 and 65535 (0 lets Docker choose).")
         with self._locked(name) as directory:
@@ -89,6 +92,7 @@ class Sandboxes:
                 "odoo_db_password": secrets.token_hex(24),
                 "postgres_password": secrets.token_hex(24),
                 "port": port,
+                "enterprise": enterprise,
             }
             with self._hostname_lock():
                 settings["hostname"] = self._hostname(subdomain)
@@ -115,10 +119,18 @@ class Sandboxes:
             with self._hostname_lock():
                 settings["hostname"] = self._hostname(None)
                 _write_json(directory / "sandbox.json", settings)
+        enterprise = settings.get("enterprise", True)
+        if enterprise:
+            if not (runtime.ENTERPRISE_DIR / "web_enterprise" / "__manifest__.py").is_file():
+                raise ComposeError(f"Odoo Enterprise addons are missing from {runtime.ENTERPRISE_DIR}.")
+            (directory / "odoo.conf").write_text(
+                "[options]\naddons_path = /mnt/enterprise,/mnt/extra-addons\n"
+                "data_dir = /var/lib/odoo\n",
+            )
         _write_json(directory / "compose.json", configuration(
             settings["port"], settings["postgres_password"],
             settings["odoo_db_password"], settings["project"], settings["hostname"],
-            proxy.NETWORK,
+            proxy.NETWORK, enterprise=enterprise,
         ))
         compose = Compose(directory, settings["project"])
         compose.run("up", "-d", "--wait", "--wait-timeout", "120", "postgres")
@@ -143,6 +155,12 @@ class Sandboxes:
                 "odoo", "db", "init", DATABASE, "--force", "--password", admin_password,
                 secrets=(admin_password,),
             )
+            compose.run(*psql, "-d", DATABASE, "-c", "CREATE EXTENSION IF NOT EXISTS vector")
+            if enterprise:
+                compose.run(
+                    "run", "--rm", "--no-deps", "-T", "odoo",
+                    "odoo", "module", "install", "-d", DATABASE, "web_enterprise",
+                )
             ready.touch(mode=0o600)
         compose.run(*psql, "-d", "postgres", "-c", "ALTER ROLE odoo NOCREATEDB")
         compose.run("up", "-d", "--wait", "--wait-timeout", "180", "odoo")

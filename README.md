@@ -55,8 +55,15 @@ retry or `delete --yes` to discard it. The first initialization runs with
 temporary database-creation permission, which the engine revokes before
 starting the Odoo web service. Cron is disabled for base trials.
 
-The engine uses the official Odoo 20 Community image and PostgreSQL 16. It stores
-local state under `${XDG_DATA_HOME:-~/.local/share}/odoo-envd` by default. Use
+New sandboxes run Odoo 20 Enterprise using the official Odoo image and a
+read-only mount of the host's `/opt/enterprise` checkout. Keep the checkout
+compatible with the pinned Odoo image. Use `create --community` for a sandbox
+without Enterprise addons. The database uses `pgvector/pgvector:pg18`,
+and provisioning enables the `vector` extension. AI apps and providers can
+be configured in Odoo as needed.
+
+This release is for fresh sandboxes. Remove PostgreSQL 16 sandboxes with the
+previous version before switching. The engine stores local state under `${XDG_DATA_HOME:-~/.local/share}/odoo-envd` by default. Use
 `--root PATH` before the command to choose a different location. Keep this
 directory private. It holds credentials and maps sandboxes to their Compose
 projects. New sandboxes use Odoo’s default initial login, `admin` / `admin`. The
