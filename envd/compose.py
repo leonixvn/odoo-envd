@@ -9,8 +9,8 @@ ENTERPRISE_DIR = Path("/opt/enterprise")
 DATABASE = "odoo"
 
 ODOO_PROBE = (
-    "from urllib.request import urlopen; "
-    "response = urlopen('http://127.0.0.1:8069/web/login', timeout=5); "
+    "from socket import gethostbyname, gethostname; from urllib.request import urlopen; "
+    "response = urlopen(f'http://{gethostbyname(gethostname())}:8069/web/login', timeout=5); "
     "assert response.status == 200 and b'oe_login_form' in response.read()"
 )
 
