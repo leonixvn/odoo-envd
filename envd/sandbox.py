@@ -85,7 +85,7 @@ class Sandboxes:
                 raise SandboxError(f"Sandbox {name!r} already exists. Use start to resume it.")
             settings = {
                 "project": f"envd-{name}-{secrets.token_hex(8)}",
-                "admin_password": secrets.token_urlsafe(24),
+                "admin_password": "admin",
                 "odoo_db_password": secrets.token_hex(24),
                 "postgres_password": secrets.token_hex(24),
                 "port": port,
