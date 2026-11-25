@@ -59,8 +59,9 @@ The engine uses the official Odoo 20 Community image and PostgreSQL 16. It store
 local state under `${XDG_DATA_HOME:-~/.local/share}/odoo-envd` by default. Use
 `--root PATH` before the command to choose a different location. Keep this
 directory private. It holds credentials and maps sandboxes to their Compose
-projects. Credentials returned by the CLI are the initial credentials and
-will differ if the Odoo administrator changes the password.
+projects. New sandboxes use Odoo’s default initial login, `admin` / `admin`. The
+`credentials` command reports the initial login saved at creation. Change
+the default password before sharing a sandbox URL.
 
 ## Phases
 

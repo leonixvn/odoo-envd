@@ -51,6 +51,13 @@ class SandboxTests(unittest.TestCase):
         self.assertEqual(set(config["volumes"]), {"postgres", "odoo"})
         self.assertEqual((self.root / "first/sandbox.json").stat().st_mode & 0o777, 0o600)
 
+    def test_new_sandbox_uses_odoo_default_admin_login(self):
+        self.manager.create("trial")
+        self.assertEqual(
+            self.manager.credentials("trial"),
+            {"login": "admin", "initial_password": "admin"},
+        )
+
     def test_custom_subdomain_is_persistent_and_unique(self):
         first = self.manager.create("first", subdomain="sales-demo")
         self.assertEqual(first["subdomain"], "sales-demo")
