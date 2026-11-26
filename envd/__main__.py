@@ -7,6 +7,9 @@ import sys
 from pathlib import Path
 
 from envd.compose import ComposeError
+from envd.deploy import Deployments
+from envd.github import GitHubError
+from envd.webhook import Deliveries, serve
 from envd.sandbox import SandboxError, Sandboxes
 
 
@@ -35,10 +38,33 @@ def main(argv: list[str] | None = None) -> int:
             subparser.add_argument("--yes", required=True, action="store_true", help="confirm data deletion")
         elif command == "logs":
             subparser.add_argument("--lines", type=int, default=100)
+    deploy = commands.add_parser("deploy", help="attach or update a GitHub base deployment")
+    deploy.add_argument("name")
+    deploy.add_argument("--repository", help="GitHub repository URL")
+    deploy.add_argument("--branch", help="base branch (defaults to the repository default)")
+    deploy.add_argument("--subdomain")
+    preview = commands.add_parser("preview", help="reconcile a GitHub pull request preview")
+    preview.add_argument("repository")
+    preview.add_argument("number", type=int)
+    webhook = commands.add_parser("webhook", help="serve the signed GitHub webhook endpoint")
+    webhook.add_argument("--listen", default="127.0.0.1")
+    webhook.add_argument("--port", type=int, default=8765)
+    commands.add_parser("deliveries", help="show recent GitHub delivery results")
     args = parser.parse_args(argv)
     manager = Sandboxes(args.root)
     try:
         match args.command:
+            case "deploy":
+                result = Deployments(manager).deploy(args.name, args.repository, args.branch, args.subdomain)
+            case "preview":
+                if args.number < 1:
+                    parser.error("PR number must be positive.")
+                result = Deployments(manager).preview(args.repository, args.number)
+            case "webhook":
+                serve(Deployments(manager), args.listen, args.port)
+                return 0
+            case "deliveries":
+                result = Deliveries(manager.root).list()
             case "list":
                 result = manager.names()
             case "create":
@@ -62,7 +88,7 @@ def main(argv: list[str] | None = None) -> int:
                 result = {"name": args.name, "deleted": True}
         print(json.dumps(result, indent=2))
         return 0
-    except (ComposeError, SandboxError, ValueError, OSError) as exc:
+    except (ComposeError, GitHubError, SandboxError, ValueError, OSError) as exc:
         print(f"envd: {exc}", file=sys.stderr)
         return 1
 

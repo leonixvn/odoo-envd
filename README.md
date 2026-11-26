@@ -1,8 +1,10 @@
 # odoo-envd
 
 Manage multiple standalone Odoo sandboxes on one Linux Docker host. Each sandbox is a
-separate Compose project with its own Odoo service, PostgreSQL service, database
-network, database volume, and Odoo filestore volume.
+separate Compose project with its own Odoo service and filestore. New deployments
+share one private PostgreSQL service per engine state directory. Each Odoo login
+can access only its own database. Existing standalone Compose projects keep
+their original PostgreSQL service.
 
 ## Run it
 
@@ -36,7 +38,7 @@ The generated Compose project uses this host's Coolify Traefik proxy. Odoo
 joins the external `coolify` Docker network and advertises an HTTPS route
 with the proxy's `letsencrypt` resolver. The proxy obtains a certificate
 through HTTP-01 on port 80. Each PostgreSQL service stays on its private
-sandbox network and publishes no host port.
+engine database network and publishes no host port.
 
 The wildcard DNS record covers all generated names. HTTPS may take a moment
 to become ready after Odoo starts. Existing standalone sandboxes receive a
@@ -49,8 +51,8 @@ python3 -m envd start trial-a
 python3 -m envd delete trial-a --yes
 ```
 
-Stop retains data. Delete permanently removes that sandbox's PostgreSQL and
-filestore volumes. A failed create retains its saved state. Run `start` to
+Stop retains data. Delete permanently removes that sandbox’s database, login,
+and filestore. The shared PostgreSQL service continues running. A failed create retains its saved state. Run `start` to
 retry or `delete --yes` to discard it. The first initialization runs with
 temporary database-creation permission, which the engine revokes before
 starting the Odoo web service. Cron is disabled for base trials.
@@ -70,12 +72,38 @@ projects. New sandboxes use Odoo’s default initial login, `admin` / `admin`. T
 `credentials` command reports the initial login saved at creation. Change
 the default password before sharing a sandbox URL.
 
+## GitHub deployments
+
+Set `ENVD_GITHUB_TOKEN` to a fine-grained GitHub personal access token with repository Contents
+read access and Pull requests write access for comments. Deploy the default
+branch, or pass `--branch` to register an additional base:
+
+```sh
+python3 -m envd deploy tutorials --repository https://github.com/leonixvn/leonix-tutorials
+python3 -m envd deploy tutorials
+python3 -m envd preview https://github.com/leonixvn/leonix-tutorials 42
+```
+
+Each repo declares modules in `apps.txt` and provides
+`.envd/sanitize.py` on the deployed target branch. The script runs with
+`env` in an Odoo shell before PR code is loaded. Configure and review the
+policy for the base database before opening a preview. Previews use fresh
+filestores and require source branches in the attached repository.
+
+For automatic delivery, set `ENVD_WEBHOOK_SECRET` and run
+`python3 -m envd webhook`. Point a TLS reverse proxy at
+`127.0.0.1:8765/github/webhook` and register the public URL as a GitHub
+webhook using JSON and the same secret. Subscribe to Push and Pull request
+events. Use `python3 -m envd deliveries` to inspect recent outcomes and
+redeliver failed jobs from GitHub after addressing the error.
+
 ## Phases
 
 1. **Local sandbox lifecycle.** The CLI calls the lifecycle service in
    `envd/sandbox.py`. Compose handles container, network, and volume operations.
-2. **Optional repository attachment.** A project sandbox will own PostgreSQL.
-   Each selected branch will get its own Odoo service, database, and checkout.
+2. **Repository attachment and PR previews.** Default and mapped base
+   branches deploy into their own sandboxes. A PR preview restores and
+   sanitizes the target database without copying its filestore.
 3. **API.** A future API can call the lifecycle service used by the CLI.
 
 This rebuild starts with a new sandbox inventory. Existing deployments from
