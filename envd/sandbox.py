@@ -60,12 +60,14 @@ class Sandboxes:
         occupied = {self._settings(self.root / name).get("hostname") for name in self.names()}
         if subdomain is not None:
             hostname = f"{subdomain}.{domain}"
+            if hostname == proxy.MANAGEMENT_HOSTNAME:
+                raise SandboxError(f"Hostname {hostname!r} is reserved for the management API.")
             if hostname in occupied:
                 raise SandboxError(f"Hostname {hostname!r} is already assigned to a sandbox.")
             return hostname
         while True:
             hostname = f"{secrets.token_hex(8)}.{domain}"
-            if hostname not in occupied:
+            if hostname != proxy.MANAGEMENT_HOSTNAME and hostname not in occupied:
                 return hostname
 
     def create(

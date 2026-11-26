@@ -6,6 +6,7 @@ from pathlib import Path
 from envd.compose import ComposeError
 
 NETWORK = "coolify"
+MANAGEMENT_HOSTNAME = "envd-api.greeni.leonix.cc"
 
 
 def domain() -> str:

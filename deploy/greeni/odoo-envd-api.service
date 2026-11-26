@@ -1,0 +1,19 @@
+[Unit]
+Description=Odoo envd management API
+Wants=network-online.target
+Requires=docker.service
+After=network-online.target docker.service
+
+[Service]
+Type=simple
+User=dev-workspace
+WorkingDirectory=/home/dev-workspace/odoo-envd
+EnvironmentFile=/etc/odoo-envd/api-token.env
+EnvironmentFile=/etc/odoo-envd/api-listener.env
+ExecStart=/usr/bin/python3 -m envd --root /home/dev-workspace/.local/share/odoo-envd api --listen ${ENVD_API_LISTEN}
+Restart=always
+RestartSec=5s
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

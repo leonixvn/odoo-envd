@@ -82,6 +82,11 @@ class SandboxTests(unittest.TestCase):
                 self.manager.create("trial", subdomain=label)
         self.assertEqual(self.manager.names(), [])
 
+    def test_management_hostname_is_reserved(self):
+        with self.assertRaisesRegex(SandboxError, "reserved for the management API"):
+            self.manager.reserve("trial", subdomain="envd-api")
+        self.assertEqual(self.manager.names(), [])
+
     def test_enterprise_and_pgvector_defaults(self):
         self.manager.create("trial")
         config = json.loads((self.root / "trial/compose.json").read_text())

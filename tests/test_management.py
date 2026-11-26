@@ -52,6 +52,17 @@ class ManagementTests(unittest.TestCase):
             self.sandboxes.stop("demo")
             self.assertEqual(self.api.instance(directory, instance)["state"], "stopped")
 
+    def test_delete_job_removes_instance_and_can_be_replayed(self):
+        instance = self.sandboxes.reserve("demo")
+        key = str(uuid.uuid4())
+        path = f"/api/v1/instances/{instance['project']}"
+        self.assertEqual(self.api.dispatch("DELETE", path, {}, key), (202, {"job_id": key}))
+        self.assertTrue(self.api.work())
+        self.assertEqual(self.api.job(key)["result"], {"id": instance["project"], "deleted": True})
+        self.assertEqual(self.sandboxes.names(), [])
+        self.api.dispatch("DELETE", path, {}, key)
+        self.assertFalse(self.api.work())
+
     def test_repository_sandboxes_are_excluded(self):
         self.sandboxes.reserve("repo", metadata={"repository": "owner/repo"})
         self.assertEqual(self.api.dispatch("GET", "/api/v1/instances", {}, None), (200, {"instances": []}))

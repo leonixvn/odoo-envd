@@ -27,8 +27,7 @@ A sandbox gets a random, persistent hostname by default, such as
 Use `--subdomain sales-demo` at creation to choose the label under the base
 domain. Labels use lowercase letters, digits, and interior dashes. An assigned
 hostname is reserved in the engine inventory, including while stopped. The
-planned API will expose the same optional `subdomain` creation field and return
-the assigned `subdomain` and `hostname`.
+management API accepts the same optional `subdomain` creation field.
 
 ### Host routing
 
@@ -120,10 +119,33 @@ Delete the first sandbox and verify the second still serves its own data.
 ## Private instance management API
 
 Run `python3 -m envd api` with a secret `ENVD_API_TOKEN` of at least 32
-characters. The listener defaults to `127.0.0.1:8766`. Give the Odoo 19
-`leo_envd` addon the same token and set its server-side `ENVD_API_URL` to
-the engine origin. Use a private HTTPS route when the management database
-runs on another host.
+characters. The listener defaults to `127.0.0.1:8766`. In the Odoo 19
+`leo_envd` addon, set **Engine URL** to the engine origin and **Engine API
+Token** to the same token under **Settings → Odoo Instances**. Use a
+private HTTPS route when the management database runs on another host.
+
+### Always-on API on Greeni
+
+`envd-api.greeni.leonix.cc` is reserved for the management API. On the Greeni
+host, run the installer from this checkout and pass the Odoo management
+VPS's actual egress IP or CIDR in `ODOO_VPS_EGRESS_CIDR`. Pass multiple
+arguments for multiple source networks. Traefik matches the source address
+it sees on the connection.
+
+```sh
+sudo bash deploy/greeni/install-api.sh "$ODOO_VPS_EGRESS_CIDR"
+```
+
+The installer enables the systemd service, reuses the existing sandbox state,
+and adds an HTTPS route to the existing Coolify proxy. It creates the bearer
+token in `/etc/odoo-envd/api-token.env` on first installation. Enter the same
+token and `https://envd-api.greeni.leonix.cc` in the addon's settings.
+Re-run the installer if the Coolify network
+gateway or the Odoo VPS's egress address changes.
+
+From the allowlisted Odoo VPS, test `GET /api/v1/instances` over HTTPS. It
+should return `401` without the bearer token and `200` with it. Requests
+from sources outside the allowlist should receive `403`.
 
 Clients send a bearer token for inventory, status, logs, and jobs.
 Create, start, stop, and delete also require a UUID `Idempotency-Key`
