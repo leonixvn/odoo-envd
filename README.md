@@ -64,8 +64,8 @@ without Enterprise addons. The database uses `pgvector/pgvector:pg18`,
 and provisioning enables the `vector` extension. AI apps and providers can
 be configured in Odoo as needed.
 
-This release is for fresh sandboxes. Remove PostgreSQL 16 sandboxes with the
-previous version before switching. The engine stores local state under `${XDG_DATA_HOME:-~/.local/share}/odoo-envd` by default. Use
+Existing sandboxes keep their saved Compose configuration and database.
+Recreate a legacy sandbox to move it to the shared server. The engine stores local state under `${XDG_DATA_HOME:-~/.local/share}/odoo-envd` by default. Use
 `--root PATH` before the command to choose a different location. Keep this
 directory private. It holds credentials and maps sandboxes to their Compose
 projects. New sandboxes use Odoo’s default initial login, `admin` / `admin`. The
