@@ -116,3 +116,16 @@ Run `python3 -m unittest discover -s tests -v`. For a live smoke test, create
 two sandboxes, log in to both, and add a record and an attachment to each.
 Stop and start the first sandbox and verify its records and attachments.
 Delete the first sandbox and verify the second still serves its own data.
+
+## Private instance management API
+
+Run `python3 -m envd api` with a secret `ENVD_API_TOKEN` of at least 32
+characters. The listener defaults to `127.0.0.1:8766`. Give the Odoo 19
+`leo_envd` addon the same token and set its server-side `ENVD_API_URL` to
+the engine origin. Use a private HTTPS route when the management database
+runs on another host.
+
+Clients send a bearer token for inventory, status, logs, and jobs.
+Create, start, stop, and delete also require a UUID `Idempotency-Key`
+and return a job ID. A repeated key with the same request reuses the job.
+The API manages standalone instances and excludes repository deployments.

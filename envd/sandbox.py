@@ -103,15 +103,18 @@ class Sandboxes:
                     pending.rename(directory)
             return settings
 
-    def start(self, name: str) -> dict:
+    def start(self, name: str, *, expected_project: str | None = None) -> dict:
         with self._locked(name) as directory:
             settings = self._settings(directory)
+            self._check_project(settings, expected_project)
             if (directory / ".recovery/ready").exists():
                 raise SandboxError("An interrupted deployment needs recovery. Run 'envd deploy' or 'envd preview'.")
             if settings.get("repository") and not (directory / "initialized").exists():
                 raise SandboxError("Run 'envd deploy' or 'envd preview' to complete repository provisioning.")
             proxy.ensure(self.root)
-            return self._start(directory, settings)
+            result = self._start(directory, settings)
+            (directory / "stopped").unlink(missing_ok=True)
+            return result
 
     def _start(self, directory: Path, settings: dict) -> dict:
         if "hostname" not in settings:
@@ -163,15 +166,18 @@ class Sandboxes:
     def odoo(compose, *args, script=None, secrets=()):
         return compose.run("run", "--rm", "--no-deps", "-T", "odoo", *args, sql=script, secrets=secrets)
 
-    def stop(self, name: str) -> None:
+    def stop(self, name: str, *, expected_project: str | None = None) -> None:
         with self._locked(name) as directory:
             settings = self._settings(directory)
+            self._check_project(settings, expected_project)
             if (directory / "compose.json").exists():
                 Compose(directory, settings["project"]).run("stop")
+            (directory / "stopped").touch(mode=0o600)
 
-    def delete(self, name: str) -> None:
+    def delete(self, name: str, *, expected_project: str | None = None) -> None:
         with self._locked(name) as directory:
             settings = self._settings(directory)
+            self._check_project(settings, expected_project)
             if (directory / "compose.json").exists():
                 Compose(directory, settings["project"]).run("down", "--volumes", "--remove-orphans")
             if "database" in settings and (self.databases.directory / "compose.json").exists():
@@ -192,12 +198,18 @@ class Sandboxes:
             settings = self._settings(directory)
             return {"login": "admin", "initial_password": settings["admin_password"]}
 
-    def logs(self, name: str, lines: int = 100) -> str:
+    def logs(self, name: str, lines: int = 100, *, expected_project: str | None = None) -> str:
         with self._locked(name) as directory:
             settings = self._settings(directory)
+            self._check_project(settings, expected_project)
             return Compose(directory, settings["project"]).run(
                 "logs", "--no-color", "--tail", str(lines),
             )
+
+    @staticmethod
+    def _check_project(settings, expected_project):
+        if expected_project and (settings["project"] != expected_project or settings.get("repository")):
+            raise SandboxError("Standalone instance no longer exists.")
 
     @staticmethod
     def _settings(directory: Path) -> dict:

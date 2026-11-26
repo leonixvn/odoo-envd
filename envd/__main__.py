@@ -6,6 +6,7 @@ import os
 import sys
 from pathlib import Path
 
+from envd.api import serve_management
 from envd.compose import ComposeError
 from envd.deploy import Deployments
 from envd.github import GitHubError
@@ -50,10 +51,16 @@ def main(argv: list[str] | None = None) -> int:
     webhook.add_argument("--listen", default="127.0.0.1")
     webhook.add_argument("--port", type=int, default=8765)
     commands.add_parser("deliveries", help="show recent GitHub delivery results")
+    api = commands.add_parser("api", help="serve the private standalone management API")
+    api.add_argument("--listen", default="127.0.0.1")
+    api.add_argument("--port", type=int, default=8766)
     args = parser.parse_args(argv)
     manager = Sandboxes(args.root)
     try:
         match args.command:
+            case "api":
+                serve_management(manager, args.listen, args.port)
+                return 0
             case "deploy":
                 result = Deployments(manager).deploy(args.name, args.repository, args.branch, args.subdomain)
             case "preview":
