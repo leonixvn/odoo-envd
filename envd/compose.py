@@ -6,7 +6,6 @@ from pathlib import Path
 ODOO_IMAGE = "odoo:20.0-20261112"
 POSTGRES_IMAGE = "pgvector/pgvector:pg18"
 ENTERPRISE_DIR = Path("/opt/enterprise")
-DATABASE = "odoo"
 
 ODOO_PROBE = (
     "from socket import gethostbyname, gethostname; from urllib.request import urlopen; "
@@ -20,53 +19,35 @@ class ComposeError(RuntimeError):
 
 
 def configuration(
-    port: int, postgres_password: str, odoo_db_password: str, project: str, hostname: str,
-    ingress_network: str, *, enterprise: bool = True,
+    port: int, odoo_db_password: str, project: str, hostname: str,
+    ingress_network: str, database_network: str, database: str, *,
+    enterprise: bool = True, release: str | None = None,
 ) -> dict:
     router = f"traefik.http.routers.{project}"
     redirect = f"{project}-redirect"
-    enterprise_settings = {}
-    enterprise_volumes = []
+    volumes = ["odoo:/var/lib/odoo", "./odoo.conf:/etc/odoo/envd.conf:ro"]
     if enterprise:
-        enterprise_settings["ODOO_RC"] = "/etc/odoo/envd.conf"
-        enterprise_volumes = [
-            f"{ENTERPRISE_DIR}:/mnt/enterprise:ro",
-            "./odoo.conf:/etc/odoo/envd.conf:ro",
-        ]
+        volumes.append(f"{ENTERPRISE_DIR}:/mnt/enterprise:ro")
+    if release:
+        volumes.append(f"{release}:/mnt/release:ro")
     return {
         "services": {
-            "postgres": {
-                "image": POSTGRES_IMAGE,
-                "environment": {
-                    "POSTGRES_USER": "postgres",
-                    "POSTGRES_PASSWORD": postgres_password,
-                },
-                "volumes": ["postgres:/var/lib/postgresql"],
-                "networks": ["database"],
-                "healthcheck": {
-                    "test": ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"],
-                    "interval": "2s",
-                    "timeout": "3s",
-                    "retries": 60,
-                },
-                "restart": "unless-stopped",
-            },
             "odoo": {
                 "image": ODOO_IMAGE,
                 "environment": {
-                    "PGHOST": "postgres",
+                    "PGHOST": database_network,
                     "PGPORT": "5432",
-                    "PGUSER": "odoo",
+                    "PGUSER": database,
                     "PGPASSWORD": odoo_db_password,
-                    **enterprise_settings,
+                    "ODOO_RC": "/etc/odoo/envd.conf",
                 },
+                "entrypoint": ["odoo"],
                 "command": [
-                    "odoo", "-d", DATABASE, "--db-filter=^odoo$$",
+                    "server", "-d", database, f"--db-filter=^{database}$$",
                     "--no-database-list", "--max-cron-threads=0", "--proxy-mode",
                 ],
-                "depends_on": {"postgres": {"condition": "service_healthy"}},
                 "ports": [f"127.0.0.1:{port}:8069"],
-                "volumes": ["odoo:/var/lib/odoo", *enterprise_volumes],
+                "volumes": volumes,
                 "networks": ["database", "ingress"],
                 "labels": {
                     "traefik.enable": "true",
@@ -93,10 +74,10 @@ def configuration(
             },
         },
         "networks": {
-            "database": {"internal": True},
+            "database": {"external": True, "name": database_network},
             "ingress": {"external": True, "name": ingress_network},
         },
-        "volumes": {"postgres": {}, "odoo": {}},
+        "volumes": {"odoo": {}},
     }
 
 
@@ -120,3 +101,15 @@ class Compose:
                 detail = detail.replace(secret, "[redacted]")
             raise ComposeError(f"Compose {args[0]} failed: {detail}")
         return result.stdout
+
+    def stream(self, *args: str, input: Path | None = None, output: Path | None = None):
+        from contextlib import ExitStack
+
+        with ExitStack() as stack:
+            source = stack.enter_context(input.open("rb")) if input else subprocess.DEVNULL
+            destination = stack.enter_context(output.open("wb")) if output else subprocess.DEVNULL
+            result = subprocess.run(
+                [*self.command, *args], stdin=source, stdout=destination, stderr=subprocess.PIPE,
+            )
+            if result.returncode:
+                raise ComposeError(f"Compose {args[0]} failed: {result.stderr.decode(errors='replace').strip()}")

@@ -9,19 +9,9 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from envd import compose as runtime, proxy
-from envd.compose import DATABASE, Compose, ComposeError, configuration
-
-
-def _write_json(path: Path, data: dict) -> None:
-    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as file:
-        temporary = Path(file.name)
-        try:
-            json.dump(data, file, indent=2)
-            file.write("\n")
-            file.flush()
-            temporary.replace(path)
-        finally:
-            temporary.unlink(missing_ok=True)
+from envd.compose import Compose, ComposeError, configuration
+from envd.database import Databases
+from envd.state import write_json
 
 
 class SandboxError(RuntimeError):
@@ -31,6 +21,7 @@ class SandboxError(RuntimeError):
 class Sandboxes:
     def __init__(self, root: Path):
         self.root = root.expanduser().resolve()
+        self.databases = Databases(self.root)
 
     @contextmanager
     def _locked(self, name: str):
@@ -81,6 +72,13 @@ class Sandboxes:
         self, name: str, port: int = 0, *, subdomain: str | None = None,
         enterprise: bool = True,
     ) -> dict:
+        self.reserve(name, port, subdomain=subdomain, enterprise=enterprise)
+        try:
+            return self.start(name)
+        except ComposeError as exc:
+            raise SandboxError(f"{exc}\nSandbox saved. Run 'envd start {name}' to retry.") from exc
+
+    def reserve(self, name, port=0, *, subdomain=None, enterprise=True, metadata=None):
         if not 0 <= port <= 65535:
             raise SandboxError("Port must be between 0 and 65535 (0 lets Docker choose).")
         with self._locked(name) as directory:
@@ -90,27 +88,28 @@ class Sandboxes:
                 "project": f"envd-{name}-{secrets.token_hex(8)}",
                 "admin_password": "admin",
                 "odoo_db_password": secrets.token_hex(24),
-                "postgres_password": secrets.token_hex(24),
+                "database": f"envd_{secrets.token_hex(8)}",
                 "port": port,
                 "enterprise": enterprise,
+                **(metadata or {}),
             }
             with self._hostname_lock():
                 settings["hostname"] = self._hostname(subdomain)
-                proxy.ensure(self.root)
                 # Save the identity and credentials before starting the sandbox.
                 with tempfile.TemporaryDirectory(prefix=".create-", dir=self.root) as stage:
                     pending = Path(stage) / "sandbox"
                     pending.mkdir(mode=0o700)
-                    _write_json(pending / "sandbox.json", settings)
+                    write_json(pending / "sandbox.json", settings)
                     pending.rename(directory)
-            try:
-                return self._start(directory, settings)
-            except ComposeError as exc:
-                raise SandboxError(f"{exc}\nSandbox saved. Run 'envd start {name}' to retry.") from exc
+            return settings
 
     def start(self, name: str) -> dict:
         with self._locked(name) as directory:
             settings = self._settings(directory)
+            if (directory / ".recovery/ready").exists():
+                raise SandboxError("An interrupted deployment needs recovery. Run 'envd deploy' or 'envd preview'.")
+            if settings.get("repository") and not (directory / "initialized").exists():
+                raise SandboxError("Run 'envd deploy' or 'envd preview' to complete repository provisioning.")
             proxy.ensure(self.root)
             return self._start(directory, settings)
 
@@ -118,53 +117,51 @@ class Sandboxes:
         if "hostname" not in settings:
             with self._hostname_lock():
                 settings["hostname"] = self._hostname(None)
-                _write_json(directory / "sandbox.json", settings)
-        enterprise = settings.get("enterprise", True)
-        if enterprise:
-            if not (runtime.ENTERPRISE_DIR / "web_enterprise" / "__manifest__.py").is_file():
-                raise ComposeError(f"Odoo Enterprise addons are missing from {runtime.ENTERPRISE_DIR}.")
-            (directory / "odoo.conf").write_text(
-                "[options]\naddons_path = /mnt/enterprise,/mnt/extra-addons\n"
-                "data_dir = /var/lib/odoo\nhttp_interface = 0.0.0.0\n",
-            )
-        _write_json(directory / "compose.json", configuration(
-            settings["port"], settings["postgres_password"],
-            settings["odoo_db_password"], settings["project"], settings["hostname"],
-            proxy.NETWORK, enterprise=enterprise,
-        ))
-        compose = Compose(directory, settings["project"])
-        compose.run("up", "-d", "--wait", "--wait-timeout", "120", "postgres")
+                write_json(directory / "sandbox.json", settings)
+        if "database" not in settings:
+            if not (directory / "initialized").exists():
+                raise SandboxError("Delete and recreate this incomplete legacy sandbox.")
+            compose = Compose(directory, settings["project"])
+            compose.run("up", "-d", "--wait", "--wait-timeout", "180")
+            return self._status(directory, settings)
+        self.databases.ensure()
+        compose = self.configure(directory, settings)
         ready = directory / "initialized"
-        psql = ("exec", "-T", "postgres", "psql", "-X", "-v", "ON_ERROR_STOP=1", "-U", "postgres")
         if not ready.exists():
-            password = settings["odoo_db_password"]
-            compose.run(
-                *psql, "-d", "postgres",
-                sql=(
-                    "DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'odoo') "
-                    "THEN CREATE ROLE odoo LOGIN; END IF; END $$;\n"
-                    f"ALTER ROLE odoo CREATEDB PASSWORD '{password}';\n"
-                ),
-                secrets=(password,),
-            )
-            admin_password = settings["admin_password"]
-            # The service has never been exposed at this point. Discard a partial
-            # database from an interrupted first initialization before retrying.
-            compose.run(
-                "run", "--rm", "--no-deps", "-T", "odoo",
-                "odoo", "db", "init", DATABASE, "--force", "--password", admin_password,
-                secrets=(admin_password,),
-            )
-            compose.run(*psql, "-d", DATABASE, "-c", "CREATE EXTENSION IF NOT EXISTS vector")
-            if enterprise:
-                compose.run(
-                    "run", "--rm", "--no-deps", "-T", "odoo",
-                    "odoo", "module", "install", "-d", DATABASE, "web_enterprise",
-                )
+            database = settings["database"]
+            self.databases.drop(database)
+            self.databases.create(database, settings["odoo_db_password"])
+            modules = "web_enterprise" if settings.get("enterprise", True) else "base"
+            self.odoo(compose, "server", "-d", database, "-i", modules, "--stop-after-init", "--no-http")
             ready.touch(mode=0o600)
-        compose.run(*psql, "-d", "postgres", "-c", "ALTER ROLE odoo NOCREATEDB")
         compose.run("up", "-d", "--wait", "--wait-timeout", "180", "odoo")
         return self._status(directory, settings)
+
+    def configure(self, directory, settings, *, release=None):
+        enterprise = settings.get("enterprise", True)
+        if enterprise and not (runtime.ENTERPRISE_DIR / "web_enterprise" / "__manifest__.py").is_file():
+            raise ComposeError(f"Odoo Enterprise addons are missing from {runtime.ENTERPRISE_DIR}.")
+        release = release or settings.get("release")
+        paths = ["/mnt/extra-addons"]
+        if enterprise:
+            paths.insert(0, "/mnt/enterprise")
+        if release:
+            paths.extend(("/mnt/release/addons", "/mnt/release/third_party"))
+        database = settings["database"]
+        (directory / "odoo.conf").write_text(
+            f"[options]\naddons_path = {','.join(paths)}\ndata_dir = /var/lib/odoo\n"
+            f"http_interface = 0.0.0.0\ndb_system = {database}\n",
+        )
+        write_json(directory / "compose.json", configuration(
+            settings["port"], settings["odoo_db_password"], settings["project"],
+            settings["hostname"], proxy.NETWORK, self.databases.network, database,
+            enterprise=enterprise, release=release,
+        ))
+        return Compose(directory, settings["project"])
+
+    @staticmethod
+    def odoo(compose, *args, script=None, secrets=()):
+        return compose.run("run", "--rm", "--no-deps", "-T", "odoo", *args, sql=script, secrets=secrets)
 
     def stop(self, name: str) -> None:
         with self._locked(name) as directory:
@@ -177,6 +174,9 @@ class Sandboxes:
             settings = self._settings(directory)
             if (directory / "compose.json").exists():
                 Compose(directory, settings["project"]).run("down", "--volumes", "--remove-orphans")
+            if "database" in settings and (self.databases.directory / "compose.json").exists():
+                self.databases.ensure()
+                self.databases.drop(settings["database"])
             # Remove the entire record atomically from the inventory.
             with self._hostname_lock(), tempfile.TemporaryDirectory(
                 prefix=".deleted-", dir=self.root,
@@ -239,4 +239,5 @@ class Sandboxes:
             "url": f'https://{settings["hostname"]}/web/login' if settings.get("hostname") else url,
             "local_url": url,
             "services": services,
+            **{key: settings[key] for key in ("database", "repository", "branch", "commit", "pull_request", "target_branch") if key in settings},
         }

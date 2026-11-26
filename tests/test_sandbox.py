@@ -13,6 +13,10 @@ class SandboxTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
+        database_compose = patch("envd.database.Compose")
+        self.database_compose = database_compose.start()
+        self.addCleanup(database_compose.stop)
+        self.database_compose.return_value.run.return_value = ""
         self.manager = Sandboxes(self.root)
         domain = patch.dict("os.environ", {"ENVD_DOMAIN": "example.com"})
         domain.start()
@@ -47,10 +51,17 @@ class SandboxTests(unittest.TestCase):
         self.assertEqual(
             labels[f"traefik.http.routers.{first['project']}.rule"], f"Host(`{first['hostname']}`)",
         )
-        self.assertNotIn("ports", config["services"]["postgres"])
-        self.assertEqual(config["services"]["postgres"]["networks"], ["database"])
-        self.assertTrue(config["networks"]["database"]["internal"])
-        self.assertEqual(set(config["volumes"]), {"postgres", "odoo"})
+        database = config["services"]["odoo"]["environment"]
+        second_config = json.loads((self.root / "second/compose.json").read_text())
+        other = second_config["services"]["odoo"]["environment"]
+        self.assertEqual(database["PGHOST"], other["PGHOST"])
+        self.assertNotEqual(database["PGUSER"], other["PGUSER"])
+        self.assertEqual(database["PGUSER"], first["database"])
+        self.assertTrue(config["networks"]["database"]["external"])
+        self.assertEqual(set(config["volumes"]), {"odoo"})
+        postgres = json.loads((self.root / ".postgres/compose.json").read_text())
+        self.assertNotIn("ports", postgres["services"]["postgres"])
+        self.assertTrue(postgres["networks"]["database"]["internal"])
         self.assertEqual((self.root / "first/sandbox.json").stat().st_mode & 0o777, 0o600)
 
     def test_new_sandbox_uses_odoo_default_admin_login(self):
@@ -78,19 +89,20 @@ class SandboxTests(unittest.TestCase):
         self.manager.create("trial")
         config = json.loads((self.root / "trial/compose.json").read_text())
         self.assertIn("http_interface = 0.0.0.0", (self.root / "trial/odoo.conf").read_text())
-        postgres = config["services"]["postgres"]
+        postgres = json.loads((self.root / ".postgres/compose.json").read_text())["services"]["postgres"]
         self.assertEqual(postgres["image"], "pgvector/pgvector:pg18")
         self.assertEqual(postgres["volumes"], ["postgres:/var/lib/postgresql"])
         self.assertIn("/mnt/enterprise:ro", " ".join(config["services"]["odoo"]["volumes"]))
         calls = [call.args for call in self.compose.return_value.run.call_args_list]
-        vector = next(i for i, call in enumerate(calls) if "CREATE EXTENSION IF NOT EXISTS vector" in call)
-        install = next(i for i, call in enumerate(calls) if "web_enterprise" in call)
-        self.assertLess(vector, install)
+        statements = [call.kwargs.get("sql", "") for call in self.database_compose.return_value.run.call_args_list]
+        self.assertTrue(any("CREATE EXTENSION IF NOT EXISTS vector" in statement for statement in statements))
+        self.assertTrue(any("REVOKE ALL ON DATABASE" in statement for statement in statements))
+        self.assertTrue(any("web_enterprise" in call for call in calls))
 
     def test_community_sandbox_skips_enterprise_mount_and_install(self):
         self.manager.create("trial", enterprise=False)
         config = json.loads((self.root / "trial/compose.json").read_text())
-        self.assertEqual(config["services"]["odoo"]["volumes"], ["odoo:/var/lib/odoo"])
+        self.assertFalse(any("/mnt/enterprise" in volume for volume in config["services"]["odoo"]["volumes"]))
         self.assertFalse(any(
             "web_enterprise" in call.args for call in self.compose.return_value.run.call_args_list
         ))
