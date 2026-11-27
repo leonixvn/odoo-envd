@@ -17,6 +17,9 @@ from envd.compose import ComposeError
 from envd.sandbox import SandboxError
 
 _logger = logging.getLogger(__name__)
+BATCH_PATH = "/api/v1/instances/batch"
+BATCH_LIMIT = 30
+BATCH_BODY_LIMIT = 16384
 
 
 class ApiError(Exception):
@@ -83,6 +86,14 @@ class Management:
                 if existing != (action, target, args_json):
                     raise ApiError(409, "Idempotency key already used.")
             else:
+                if action == "create":
+                    instance_id = f"envd-{target}-{job_id.replace('-', '')}"
+                    if db.execute(
+                        "SELECT 1 FROM jobs WHERE action='delete' AND target=? LIMIT 1", (instance_id,),
+                    ).fetchone():
+                        raise ApiError(409, "This instance identity has already been queued for deletion.")
+                elif action in {"start", "stop"}:
+                    self.lookup(target)
                 db.execute("INSERT INTO jobs (id, action, target, args) VALUES (?, ?, ?, ?)",
                            (job_id, action, target, args_json))
         return {"job_id": job_id}
@@ -148,23 +159,54 @@ class Management:
             return {"id": target, "deleted": True}
         return self.instance(*self.lookup(target))
 
-    def dispatch(self, method, path, body, job_id):
-        if method == "GET" and path == "/api/v1/instances":
-            return 200, {"instances": [self.instance(*item) for item in self.inventory()]}
-        if method == "POST" and path == "/api/v1/instances":
-            name = body.get("name")
-            subdomain = body.get("subdomain")
+    def submit(self, action, body, job_id):
+        if action == "create":
+            name, subdomain = body.get("name"), body.get("subdomain")
             if (set(body) - {"name", "subdomain"} or not isinstance(name, str)
                     or not re.fullmatch(r"[a-z][a-z0-9-]{0,39}", name)
                     or (subdomain is not None and (not isinstance(subdomain, str)
                            or not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", subdomain)))):
                 raise ApiError(400, "Supply a valid name and optional subdomain.")
-            return 202, self.enqueue(job_id, "create", name, {"subdomain": subdomain})
+            return self.enqueue(job_id, action, name, {"subdomain": subdomain})
+        target = body.get("instance_id")
+        if set(body) != {"instance_id"} or not isinstance(target, str) or not re.fullmatch(r"envd-[a-z0-9-]+", target):
+            raise ApiError(400, "Supply a valid instance ID.")
+        return self.enqueue(job_id, action, target, {})
+
+    def batch(self, body):
+        action, items = body.get("action"), body.get("items")
+        if (set(body) != {"action", "items"} or action not in ("create", "start", "stop", "delete")
+                or not isinstance(items, list) or not 1 <= len(items) <= BATCH_LIMIT):
+            raise ApiError(400, f"Supply one lifecycle action and between 1 and {BATCH_LIMIT} items.")
+        results = []
+        for item in items:
+            try:
+                if not isinstance(item, dict) or not isinstance(item.get("idempotency_key"), str):
+                    raise ApiError(400, "Supply a UUID idempotency key.")
+                try:
+                    key = str(uuid.UUID(item["idempotency_key"]))
+                except ValueError:
+                    raise ApiError(400, "Supply a UUID idempotency key.") from None
+                payload = {name: value for name, value in item.items() if name != "idempotency_key"}
+                results.append({"status": 202, **self.submit(action, payload, key)})
+            except ApiError as exc:
+                results.append({"status": exc.code, "error": str(exc)})
+        return {"results": results}
+
+    def dispatch(self, method, path, body, job_id):
+        if method == "POST" and path == BATCH_PATH:
+            return 202, self.batch(body)
+        if method == "GET" and path == "/api/v1/instances":
+            return 200, {"instances": [self.instance(*item) for item in self.inventory()]}
+        if method == "POST" and path == "/api/v1/instances":
+            return 202, self.submit("create", body, job_id)
         match = re.fullmatch(r"/api/v1/instances/(envd-[a-z0-9-]+)(?:/(start|stop|logs))?", path)
         if match:
             target, action = match.groups()
             if method == "DELETE" and action is None:
                 return 202, self.enqueue(job_id, "delete", target, {})
+            if method == "POST" and action in {"start", "stop"}:
+                return 202, self.enqueue(job_id, action, target, {})
             item = self.lookup(target)
             if method == "GET" and not action:
                 return 200, self.instance(*item)
@@ -178,8 +220,6 @@ class Management:
                     if value and len(value) >= 12:
                         logs = logs.replace(value, "[redacted]")
                 return 200, {"logs": logs[-65536:]}
-            if method == "POST" and action in {"start", "stop"}:
-                return 202, self.enqueue(job_id, action, target, {})
         if method == "GET" and re.fullmatch(r"/api/v1/jobs/[a-f0-9-]{36}", path):
             return 200, self.job(path.rsplit("/", 1)[1])
         raise ApiError(404, "Endpoint not found.")
@@ -208,11 +248,14 @@ def serve_management(sandboxes, host, port):
                 try:
                     body = {}
                     job_id = None
+                    path = urlsplit(self.path).path
+                    is_batch = self.command == "POST" and path == BATCH_PATH
                     if self.command in {"POST", "DELETE"}:
                         try:
                             length = int(self.headers.get("Content-Length", "0"))
-                            job_id = str(uuid.UUID(self.headers["Idempotency-Key"]))
-                            if not 0 <= length <= 4096:
+                            if not is_batch:
+                                job_id = str(uuid.UUID(self.headers["Idempotency-Key"]))
+                            if not 0 <= length <= (BATCH_BODY_LIMIT if is_batch else 4096):
                                 raise ValueError
                             if length:
                                 body = json.loads(self.rfile.read(length))
@@ -220,7 +263,7 @@ def serve_management(sandboxes, host, port):
                                 raise ValueError
                         except (ValueError, TypeError, AttributeError) as exc:
                             raise ApiError(400, "Use a UUID idempotency key and a JSON object.") from exc
-                    status, response = management.dispatch(self.command, urlsplit(self.path).path, body, job_id)
+                    status, response = management.dispatch(self.command, path, body, job_id)
                     if status == 202:
                         wake.set()
                 except ApiError as exc:
