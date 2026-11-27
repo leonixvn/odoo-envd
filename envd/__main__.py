@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 from envd.api import serve_management
+from envd.client import submit_batch
 from envd.compose import ComposeError
 from envd.deploy import Deployments
 from envd.github import GitHubError
@@ -54,6 +55,8 @@ def main(argv: list[str] | None = None) -> int:
     api = commands.add_parser("api", help="serve the private standalone management API")
     api.add_argument("--listen", default="127.0.0.1")
     api.add_argument("--port", type=int, default=8766)
+    batch = commands.add_parser("batch", help="submit a management batch through the API")
+    batch.add_argument("file", help="JSON file or - for standard input")
     args = parser.parse_args(argv)
     manager = Sandboxes(args.root)
     try:
@@ -61,6 +64,8 @@ def main(argv: list[str] | None = None) -> int:
             case "api":
                 serve_management(manager, args.listen, args.port)
                 return 0
+            case "batch":
+                result = submit_batch(args.file)
             case "deploy":
                 result = Deployments(manager).deploy(args.name, args.repository, args.branch, args.subdomain)
             case "preview":

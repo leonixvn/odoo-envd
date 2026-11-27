@@ -4,7 +4,7 @@ import uuid
 from pathlib import Path
 from unittest.mock import patch
 
-from envd.api import ApiError, Management
+from envd.api import BATCH_PATH, ApiError, Management
 from envd.sandbox import Sandboxes
 
 
@@ -55,3 +55,42 @@ class ManagementTests(unittest.TestCase):
     def test_repository_sandboxes_are_excluded(self):
         self.sandboxes.reserve("repo", metadata={"repository": "owner/repo"})
         self.assertEqual(self.api.dispatch("GET", "/api/v1/instances", {}, None), (200, {"instances": []}))
+
+    def test_batch_lifecycle_accepts_independent_items(self):
+        def submit(action, items):
+            status, response = self.api.dispatch("POST", BATCH_PATH, {"action": action, "items": items}, None)
+            self.assertEqual(status, 202)
+            return response["results"]
+
+        creates = [{"idempotency_key": str(uuid.uuid4()), "name": name} for name in ("first", "second")]
+        invalid = {"idempotency_key": "invalid", "name": "rejected"}
+        accepted = submit("create", [creates[0], invalid, creates[1]])
+        self.assertEqual([result["status"] for result in accepted], [202, 400, 202])
+        self.assertEqual(submit("create", creates), [accepted[0], accepted[2]])
+        self.assertEqual(submit("create", [{**creates[0], "name": "conflict"}])[0]["status"], 409)
+        with patch.object(self.sandboxes, "start"):
+            self.assertTrue(self.api.work())
+            self.assertTrue(self.api.work())
+        identities = [self.api.job(item["idempotency_key"])["result"]["id"] for item in creates]
+        for action in ("stop", "start", "delete"):
+            items = [{"idempotency_key": str(uuid.uuid4()), "instance_id": identity} for identity in identities]
+            self.assertTrue(all(result["status"] == 202 for result in submit(action, items)))
+            with patch.object(self.sandboxes, "start"):
+                self.assertTrue(self.api.work())
+                self.assertTrue(self.api.work())
+            self.assertTrue(all(self.api.job(item["idempotency_key"])["state"] == "done" for item in items))
+        self.assertEqual(self.sandboxes.names(), [])
+
+    def test_queued_delete_blocks_late_create_of_same_identity(self):
+        create_key, delete_key = str(uuid.uuid4()), str(uuid.uuid4())
+        target = f"envd-demo-{create_key.replace('-', '')}"
+        self.api.dispatch("POST", BATCH_PATH, {"action": "delete", "items": [
+            {"idempotency_key": delete_key, "instance_id": target},
+        ]}, None)
+        with self.assertRaisesRegex(ApiError, "queued for deletion"):
+            self.api.dispatch("POST", "/api/v1/instances", {"name": "demo"}, create_key)
+        self.assertTrue(self.api.work())
+        self.assertTrue(self.api.job(delete_key)["result"]["deleted"])
+        self.assertEqual(
+            self.api.dispatch("POST", "/api/v1/instances", {"name": "demo"}, str(uuid.uuid4()))[0], 202,
+        )

@@ -129,3 +129,23 @@ Clients send a bearer token for inventory, status, logs, and jobs.
 Create, start, stop, and delete also require a UUID `Idempotency-Key`
 and return a job ID. A repeated key with the same request reuses the job.
 The API manages standalone instances and excludes repository deployments.
+
+### Batch instance operations
+
+Submit the same JSON body through `POST /api/v1/instances/batch` or the CLI:
+
+```sh
+python3 -m envd batch batch.json
+```
+
+The body has an `action` of `create`, `start`, `stop`, or `delete` and an
+`items` array of 1 to 30 objects. Each item needs a UUID `idempotency_key`.
+A create item also needs `name` and accepts an optional `subdomain`.
+Other actions take an `instance_id` from the engine inventory. Use the same
+key and payload to retry an item after a connection failure.
+
+The response returns `results` in input order. Each item contains HTTP-style
+`status` and either an accepted `job_id` or an `error`. Query
+`GET /api/v1/jobs/<job_id>` for the eventual outcome. The CLI reads
+`ENVD_API_URL` and `ENVD_API_TOKEN`, and accepts `-` for standard input.
+The URL defaults to `http://127.0.0.1:8766`.
