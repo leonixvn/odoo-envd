@@ -1,4 +1,5 @@
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -100,6 +101,16 @@ class SandboxTests(unittest.TestCase):
         self.assertTrue(any("CREATE EXTENSION IF NOT EXISTS vector" in statement for statement in statements))
         self.assertTrue(any("REVOKE ALL ON DATABASE" in statement for statement in statements))
         self.assertTrue(any("web_enterprise" in call for call in calls))
+
+    def test_container_can_read_config_created_with_service_umask(self):
+        previous_umask = os.umask(0o077)
+        try:
+            self.manager.create("trial")
+        finally:
+            os.umask(previous_umask)
+        directory = self.root / "trial"
+        self.assertEqual((directory / "odoo.conf").stat().st_mode & 0o777, 0o644)
+        self.assertEqual((directory / "compose.json").stat().st_mode & 0o777, 0o600)
 
     def test_community_sandbox_skips_enterprise_mount_and_install(self):
         self.manager.create("trial", enterprise=False)

@@ -153,10 +153,14 @@ class Sandboxes:
         if release:
             paths.extend(("/mnt/release/addons", "/mnt/release/third_party"))
         database = settings["database"]
-        (directory / "odoo.conf").write_text(
+        config = directory / "odoo.conf"
+        config.write_text(
             f"[options]\naddons_path = {','.join(paths)}\ndata_dir = /var/lib/odoo\n"
             f"http_interface = 0.0.0.0\ndb_system = {database}\n",
         )
+        # The container reads this bind mount as a different user. Credentials
+        # are kept in the private Compose configuration.
+        config.chmod(0o644)
         write_json(directory / "compose.json", configuration(
             settings["port"], settings["odoo_db_password"], settings["project"],
             settings["hostname"], proxy.NETWORK, self.databases.network, database,
